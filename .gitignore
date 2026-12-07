@@ -1,0 +1,8 @@
+.DS_Store
+/build/
+*.app/
+*.keychain
+*.keychain-db
+*.p12
+/signing/
+/keypad-signing/
