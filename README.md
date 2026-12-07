@@ -50,7 +50,7 @@ Use **Layout Page** to jump between sets of buttons or borrow another
 page for one action. Close the editor to keep the deck running in the
 background, or turn on **Launch at Login** to start it automatically.
 
-| Temporary editing page | Jump straight to a desktop |
+| Temporary editing page | Instant desktop switching |
 | --- | --- |
 | ![Temporary page set to open the Editing layout while held](docs/screenshots/layouts.png) | ![SpaceSnap assignment for Desktop 1](docs/screenshots/spaces.png) |
 
