@@ -21,10 +21,17 @@ rebuild. Set `KEYPAD_DECK_SIGN_IDENTITY` to use your own signing identity.
   Accessibility. Tap the assigned key to open it and cycle through apps.
   Keypad Enter selects the app. On a learned layout, give Enter an
   assignment so Keypad Deck can capture it.
-- **Instant desktop switching** requires [SpaceSnap](https://github.com/mettlive/SpaceSnap#install).
-  Install it separately, grant it Accessibility, and leave it running.
-  Enable the shortcuts you want to use in SpaceSnap, then assign them
-  through Keypad Deck’s **SpaceSnap** action.
+### Instant desktop switching
+
+Install SpaceSnap using its [official installer](https://github.com/mettlive/SpaceSnap#install).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mettlive/SpaceSnap/main/install.sh | bash
+```
+
+Give SpaceSnap Accessibility access and leave it running. Enable the
+shortcuts you want in SpaceSnap, then assign them through Keypad Deck’s
+**SpaceSnap** action.
 
 ## Set up your keypad
 
