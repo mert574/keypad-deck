@@ -1,11 +1,14 @@
 # Keypad Deck
 
-Keypad Deck turns the 18-key LogiLink ID0120 wireless number pad into a
-macOS macro pad. It uses the receiver's keyboard interface (`062a:4101`)
-to keep the keypad's remapping separate from your main keyboard.
+Turn a USB numeric keypad into a macro pad for macOS. Assign its buttons
+to shortcuts, key sequences, scripts, apps, or layout changes while your
+main keyboard keeps working as usual.
 
-Requires macOS 15 or later and the macOS Command Line Tools. The ID0120
-is the tested hardware.
+Requires macOS 15 or later and the macOS Command Line Tools. The LogiLink
+ID0120 USB receiver has a built-in 18-key layout and is the tested device.
+Other external USB keyboards and keypads use the standard USB keyboard
+interface. Bluetooth devices and proprietary media or vendor keys are
+outside the current scope.
 
 ## Build and install
 
@@ -32,7 +35,15 @@ to capture the keypad. You can save assignments before enabling permissions.
 If macOS leaves a stale permission entry after a rebuild, remove the old
 entry and add the current app bundle using the plus button.
 
-Select any of the 18 buttons, choose an action, and save it.
+Choose an external device in the keyboard menu. For a standard USB device,
+click **Learn Key** and press a key on that device. Repeat for each key you
+want to configure. Use the key-set arrows once you have more than 20
+learned keys. On the LogiLink preset, the 18 buttons are already shown.
+
+Select a tile, choose an action, and save it. Standard USB keys with no
+assignment on any layout page keep their original behavior. Each device
+has its own layout pages. For a device without a USB serial number,
+reconnect it to the same USB port to find its saved profile.
 
 - **Shortcut** offers presets for common editing commands and media controls.
   Pick a preset or record a custom chord. A standalone **Fn**, **Control**,

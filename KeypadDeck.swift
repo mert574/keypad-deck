@@ -9,16 +9,74 @@ struct DeckKey: Identifiable {
     let label: String
 }
 
-let keyRows: [[DeckKey]] = [
+let logiLinkRows: [[DeckKey]] = [
     [.init(id: 0x53, label: "Num Lock"), .init(id: 0x54, label: "/"), .init(id: 0x55, label: "*"), .init(id: 0x2a, label: "Backspace")],
     [.init(id: 0x5f, label: "7"), .init(id: 0x60, label: "8"), .init(id: 0x61, label: "9"), .init(id: 0x56, label: "−")],
     [.init(id: 0x5c, label: "4"), .init(id: 0x5d, label: "5"), .init(id: 0x5e, label: "6"), .init(id: 0x57, label: "+")],
     [.init(id: 0x59, label: "1"), .init(id: 0x5a, label: "2"), .init(id: 0x5b, label: "3"), .init(id: 0x58, label: "Enter")],
     [.init(id: 0x62, label: "0"), .init(id: 0x63, label: ".")]
 ]
-let deckKeys = keyRows.flatMap { $0 }
-let keyIDs = Set(deckKeys.map(\.id))
-let receiverMatch = ["VendorID": 0x062a, "ProductID": 0x4101, "PrimaryUsagePage": 1, "PrimaryUsage": 6]
+let logiLinkKeys = logiLinkRows.flatMap { $0 }
+let keyboardUsage = ["PrimaryUsagePage": 1, "PrimaryUsage": 6]
+
+struct USBKeyboard: Equatable, Identifiable {
+    static let logiLinkProfile = "logilink-id0120"
+    let vendor: Int
+    let product: Int
+    let port: Int
+    let registryID: UInt64
+    let name: String
+    let serial: String?
+
+    var id: String { "\(vendor):\(product):\(port)" }
+    var isLogiLink: Bool { vendor == 0x062a && product == 0x4101 }
+    var profileID: String {
+        if let serial, !serial.isEmpty, serial != "0" {
+            return "\(vendor):\(product):serial:\(serial)"
+        }
+        return id
+    }
+
+    var match: [String: Int] {
+        keyboardUsage.merging(["VendorID": vendor, "ProductID": product, "LocationID": port]) { _, new in new }
+    }
+
+    init?(device: IOHIDDevice) {
+        func property(_ key: String) -> Any? { IOHIDDeviceGetProperty(device, key as CFString) }
+        guard property("Transport") as? String == "USB",
+              (property("Built-In") as? NSNumber)?.boolValue != true,
+              let vendor = (property("VendorID") as? NSNumber)?.intValue,
+              let product = (property("ProductID") as? NSNumber)?.intValue,
+              let port = (property("LocationID") as? NSNumber)?.intValue, port != 0
+        else { return nil }
+        var registryID: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &registryID) == kIOReturnSuccess else { return nil }
+        self.vendor = vendor
+        self.product = product
+        self.port = port
+        self.registryID = registryID
+        self.name = property("Product") as? String ?? "USB Keyboard"
+        self.serial = property("SerialNumber") as? String
+    }
+}
+
+struct DeviceMapping: Codable, Equatable {
+    let match: [String: Int]
+    let keys: Set<Int>
+}
+
+func labelForUsage(_ usage: Int) -> String {
+    if let key = logiLinkKeys.first(where: { $0.id == usage }) { return key.label }
+    if (4...29).contains(usage) { return String(UnicodeScalar(usage + 61)!) }
+    if (30...39).contains(usage) { return String((usage - 29) % 10) }
+    if (58...69).contains(usage) { return "F\(usage - 57)" }
+    if (104...115).contains(usage) { return "F\(usage - 91)" }
+    let names = [40: "Return", 41: "Escape", 43: "Tab", 44: "Space", 76: "Delete",
+                 79: "Right", 80: "Left", 81: "Down", 82: "Up", 103: "Keypad =",
+                 224: "Left Ctrl", 225: "Left Shift", 226: "Left Alt", 227: "Left Cmd",
+                 228: "Right Ctrl", 229: "Right Shift", 230: "Right Alt", 231: "Right Cmd"]
+    return names[usage] ?? String(format: "Key %02X", usage)
+}
 let hidKeyboardPage = 0x700000000
 let backgroundLaunch = CommandLine.arguments.contains("--background")
 
@@ -312,9 +370,7 @@ struct Assignment: Codable {
     var isValid: Bool { missingInput == nil }
 }
 
-func hidutil(_ location: Int, _ arguments: [String]) throws -> String {
-    var match = receiverMatch
-    match["LocationID"] = location
+func hidutil(_ match: [String: Int], _ arguments: [String]) throws -> String {
     let json = String(decoding: try JSONEncoder().encode(match), as: UTF8.self)
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
@@ -334,23 +390,23 @@ struct DeckError: LocalizedError {
     init(_ text: String) { errorDescription = text }
 }
 
-func currentMapping(_ location: Int) throws -> String {
-    try hidutil(location, ["--get", "UserKeyMapping"])
+func currentMapping(_ mapping: DeviceMapping) throws -> String {
+    try hidutil(mapping.match, ["--get", "UserKeyMapping"])
 }
 
-func deckOwnsMapping(_ mapping: String) -> Bool {
+func deckOwnsMapping(_ mapping: String, keys: Set<Int>) -> Bool {
     let entries = mapping.components(separatedBy: "HIDKeyboardModifierMappingDst = ").dropFirst()
-    guard entries.count == keyIDs.count else { return false }
+    guard !keys.isEmpty, entries.count == keys.count else { return false }
     let sources = mapping.components(separatedBy: "HIDKeyboardModifierMappingSrc = ").dropFirst()
     return entries.allSatisfy { $0.hasPrefix("\(hidKeyboardPage);") }
-        && Set(sources.compactMap { Int($0.prefix(while: \.isNumber)) }.map { $0 - hidKeyboardPage }) == keyIDs
+        && Set(sources.compactMap { Int($0.prefix(while: \.isNumber)) }.map { $0 - hidKeyboardPage }) == keys
 }
 
-func restoreMapping(_ location: Int) throws {
-    if try deckOwnsMapping(currentMapping(location)) {
-        _ = try hidutil(location, ["--set", #"{"UserKeyMapping":[]}"#])
-        if try deckOwnsMapping(currentMapping(location)) {
-            throw DeckError("macOS did not restore the keypad.")
+func restoreMapping(_ mapping: DeviceMapping) throws {
+    if try deckOwnsMapping(currentMapping(mapping), keys: mapping.keys) {
+        _ = try hidutil(mapping.match, ["--set", #"{"UserKeyMapping":[]}"#])
+        if try deckOwnsMapping(currentMapping(mapping), keys: mapping.keys) {
+            throw DeckError("macOS did not restore the keyboard.")
         }
     }
 }
@@ -359,6 +415,12 @@ func restoreMapping(_ location: Int) throws {
 final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDelegate {
     @Published private(set) var pages: [LayoutPage]
     @Published private(set) var activePageID: UUID
+    @Published private(set) var keyboards: [USBKeyboard] = []
+    @Published private(set) var selectedKeyboardID: String?
+    @Published private(set) var profileID: String
+    @Published private(set) var learnedUsages: [Int]
+    @Published private(set) var learning = false
+    @Published private(set) var learnedKey: Int?
     @Published private(set) var temporaryPage = false
     @Published var status = "Deck paused"
     @Published var feedback = ""
@@ -375,8 +437,9 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
 
     private let manager = IOHIDManagerCreate(kCFAllocatorDefault, 0)
     private var listening = false
-    private var location: Int?
-    private var serviceID: UInt64?
+    private var selectedKeyboard: USBKeyboard?
+    private var capturedKeyboard: USBKeyboard?
+    private var appliedMapping: DeviceMapping?
     private var watchdog: Process?
     private var pressed: Set<Int> = []
     private var heldModifiers: [Int: DeckModifier] = [:]
@@ -398,35 +461,51 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
     private let preferences = UserDefaults.standard
     private var editorWindow: NSWindow?
 
+    private static func preferenceKey(_ base: String, profile: String) -> String {
+        profile == USBKeyboard.logiLinkProfile ? base : "\(base).\(profile)"
+    }
+
+    private func preferenceKey(_ base: String) -> String {
+        Self.preferenceKey(base, profile: profileID)
+    }
+
+    private static func loadPages(_ defaults: UserDefaults, profile: String) -> (pages: [LayoutPage], active: UUID) {
+        let pagesKey = preferenceKey("layoutPages", profile: profile)
+        let activeKey = preferenceKey("activeLayoutPage", profile: profile)
+        let decoder = JSONDecoder()
+        let stored = defaults.data(forKey: pagesKey).flatMap { try? decoder.decode([LayoutPage].self, from: $0) }
+        let legacy = profile == USBKeyboard.logiLinkProfile
+            ? defaults.data(forKey: "assignments").flatMap { try? decoder.decode([Int: Assignment].self, from: $0) }
+            : nil
+        let loaded = stored.flatMap { $0.isEmpty ? nil : $0 } ?? [LayoutPage(name: "Main", assignments: legacy ?? [:])]
+        let active = loaded.first { $0.id.uuidString == defaults.string(forKey: activeKey) }?.id ?? loaded[0].id
+        return (loaded, active)
+    }
+
     override init() {
         let defaults = UserDefaults.standard
-        let decoder = JSONDecoder()
-        let storedPages = defaults.data(forKey: "layoutPages").flatMap {
-            try? decoder.decode([LayoutPage].self, from: $0)
-        }
-        let legacy = defaults.data(forKey: "assignments").flatMap {
-            try? decoder.decode([Int: Assignment].self, from: $0)
-        } ?? [:]
-        let loaded = storedPages.flatMap { $0.isEmpty ? nil : $0 }
-            ?? [LayoutPage(name: "Main", assignments: legacy)]
-        pages = loaded
-        activePageID = loaded.first { $0.id.uuidString == defaults.string(forKey: "activeLayoutPage") }?.id
-            ?? loaded[0].id
+        selectedKeyboardID = defaults.string(forKey: "selectedUSBKeyboard")
+        let initialProfile = defaults.string(forKey: "selectedKeyboardProfile") ?? USBKeyboard.logiLinkProfile
+        profileID = initialProfile
+        let loaded = Self.loadPages(defaults, profile: initialProfile)
+        pages = loaded.pages
+        activePageID = loaded.active
+        learnedUsages = defaults.array(forKey: Self.preferenceKey("learnedKeys", profile: initialProfile)) as? [Int] ?? []
         super.init()
-        if storedPages == nil { persistPages() }
-        IOHIDManagerSetDeviceMatching(manager, receiverMatch as CFDictionary)
+        persistPages()
+        IOHIDManagerSetDeviceMatching(manager, (keyboardUsage as [String: Any]).merging(["Transport": "USB"]) { lhs, _ in lhs } as CFDictionary)
         IOHIDManagerRegisterInputValueCallback(manager, { context, result, _, value in
             guard result == kIOReturnSuccess, let context else { return }
             let element = IOHIDValueGetElement(value)
-            guard IOHIDElementGetUsagePage(element) == 7 else { return }
-            let usage = Int(IOHIDElementGetUsage(element))
-            guard keyIDs.contains(usage) else { return }
-            let down = IOHIDValueGetIntegerValue(value) != 0
             let device = IOHIDElementGetDevice(element)
-            let deviceLocation = (IOHIDDeviceGetProperty(device, "LocationID" as CFString) as? NSNumber)?.intValue
+            var registryID: UInt64 = 0
+            guard IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &registryID) == kIOReturnSuccess else { return }
             let deck = Unmanaged<Deck>.fromOpaque(context).takeUnretainedValue()
             MainActor.assumeIsolated {
-                deck.receive(usage, down: down, from: deviceLocation)
+                guard deck.selectedKeyboard?.registryID == registryID, IOHIDElementGetUsagePage(element) == 7 else { return }
+                let usage = Int(IOHIDElementGetUsage(element))
+                guard (4...0xe7).contains(usage) else { return }
+                deck.receive(usage, down: IOHIDValueGetIntegerValue(value) != 0)
             }
         }, Unmanaged.passUnretained(self).toOpaque())
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
@@ -467,7 +546,7 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
                 backing: .buffered, defer: false
             )
             window.title = "Keypad Deck"
-            window.contentMinSize = NSSize(width: 840, height: 525)
+            window.contentMinSize = NSSize(width: 840, height: 635)
             window.isRestorable = false
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: DeckView(deck: self))
@@ -611,7 +690,7 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
         active = false
         preferences.set(false, forKey: "runDeck")
         releaseDevice()
-        if location == nil { status = "Deck paused" }
+        if capturedKeyboard == nil { status = "Deck paused" }
     }
 
     private func releaseDevice() {
@@ -623,59 +702,117 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
         stopPlayback()
         for usage in Array(latchedKeys) { releaseLatchedKey(for: usage) }
         for usage in Array(heldModifiers.keys) { releaseModifier(for: usage) }
-        guard let location else { return }
         do {
-            try restoreMapping(location)
-            self.location = nil
-            serviceID = nil
+            if let appliedMapping { try restoreMapping(appliedMapping) }
+            appliedMapping = nil
+            capturedKeyboard = nil
             if let watchdog, let pipe = watchdog.standardInput as? Pipe {
                 try? pipe.fileHandleForWriting.close()
                 watchdog.waitUntilExit()
             }
             watchdog = nil
         } catch {
-            status = "Could not restore keypad: \(error.localizedDescription)"
+            status = "Could not restore keyboard: \(error.localizedDescription)"
         }
+    }
+
+    var usesLogiLinkLayout: Bool { profileID == USBKeyboard.logiLinkProfile }
+
+    var layoutKeys: [DeckKey] {
+        usesLogiLinkLayout ? logiLinkKeys : learnedUsages.map { DeckKey(id: $0, label: labelForUsage($0)) }
+    }
+
+    func chooseKeyboard(_ keyboard: USBKeyboard, useLogiLinkLayout: Bool = false) {
+        let nextProfile = useLogiLinkLayout ? USBKeyboard.logiLinkProfile : keyboard.profileID
+        if selectedKeyboard?.registryID != keyboard.registryID || profileID != nextProfile {
+            releaseDevice()
+            guard capturedKeyboard == nil else { return }
+            learning = false
+            lastPressed = nil
+            learnedKey = nil
+        }
+        selectedKeyboardID = keyboard.id
+        selectedKeyboard = keyboard
+        preferences.set(keyboard.id, forKey: "selectedUSBKeyboard")
+        if profileID != nextProfile {
+            let loaded = Self.loadPages(preferences, profile: nextProfile)
+            profileID = nextProfile
+            pages = loaded.pages
+            activePageID = loaded.active
+            learnedUsages = preferences.array(forKey: preferenceKey("learnedKeys")) as? [Int] ?? []
+            preferences.set(profileID, forKey: "selectedKeyboardProfile")
+            persistPages()
+        }
+        refreshDevice()
+    }
+
+    func toggleLearning() {
+        guard selectedKeyboard != nil, hasInputMonitoring, !usesLogiLinkLayout else { return }
+        openListener()
+        guard listening else { return }
+        if !learning { learnedKey = nil }
+        learning.toggle()
     }
 
     private func refreshDevice() {
         let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? []
-        if connected != !devices.isEmpty { connected = !devices.isEmpty }
+        let available = devices.compactMap(USBKeyboard.init).sorted { ($0.name, $0.port) < ($1.name, $1.port) }
+        if keyboards != available { keyboards = available }
+        let matching = available.filter { usesLogiLinkLayout ? $0.isLogiLink : $0.profileID == profileID }
+        let exact = matching.first { $0.id == selectedKeyboardID }
+        let canFollowDevice = !usesLogiLinkLayout || selectedKeyboardID == nil
+        let resolved = exact ?? (canFollowDevice && matching.count == 1 ? matching.first : nil)
+        if usesLogiLinkLayout, selectedKeyboardID == nil, let resolved {
+            selectedKeyboardID = resolved.id
+            preferences.set(resolved.id, forKey: "selectedUSBKeyboard")
+        }
+        if selectedKeyboard != resolved {
+            learning = false
+            selectedKeyboard = resolved
+        }
+        if connected != (resolved != nil) { connected = resolved != nil }
+
         guard active else { return }
-        guard devices.count == 1, let device = devices.first,
-              let detected = (IOHIDDeviceGetProperty(device, "LocationID" as CFString) as? NSNumber)?.intValue else {
-            releaseDevice()
-            if location == nil { status = connected ? "More than one matching receiver. Connect one." : "Waiting for the LogiLink receiver" }
+        guard let resolved else {
+            if capturedKeyboard != nil { releaseDevice() }
+            if capturedKeyboard == nil { status = "Choose or reconnect a USB keyboard" }
             return
         }
-        var registryID: UInt64 = 0
-        guard IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &registryID) == kIOReturnSuccess else { return }
-        guard location != detected || serviceID != registryID else { return }
+
+        let keys = usesLogiLinkLayout
+            ? Set(logiLinkKeys.map(\.id))
+            : Set(pages.flatMap { $0.assignments.keys }).intersection(learnedUsages)
+        let desired = keys.isEmpty ? nil : DeviceMapping(match: resolved.match, keys: keys)
+        guard capturedKeyboard != resolved || appliedMapping != desired else { return }
         releaseDevice()
-        guard location == nil else { return }
+        guard capturedKeyboard == nil else { return }
+        capturedKeyboard = resolved
+        guard let desired else {
+            status = "Deck active"
+            return
+        }
         do {
-            let existing = try currentMapping(detected)
-            guard !existing.contains("HIDKeyboardModifierMappingSrc") || deckOwnsMapping(existing) else {
-                throw DeckError("This receiver already has a macOS key mapping.")
+            let existing = try currentMapping(desired)
+            guard !existing.contains("HIDKeyboardModifierMappingSrc") || deckOwnsMapping(existing, keys: keys) else {
+                throw DeckError("This keyboard already has a macOS key mapping.")
             }
             guard let executable = Bundle.main.executableURL else { throw DeckError("The recovery helper is unavailable.") }
             let helper = Process()
             helper.executableURL = executable
-            helper.arguments = ["--restore-on-exit", String(detected)]
+            helper.arguments = ["--restore-on-exit", try JSONEncoder().encode(desired).base64EncodedString()]
             helper.standardInput = Pipe()
             try helper.run()
             watchdog = helper
-            location = detected
-            serviceID = registryID
+            appliedMapping = desired
 
-            let mappings = deckKeys.map {
-                ["HIDKeyboardModifierMappingSrc": hidKeyboardPage + $0.id,
+            let mappings = keys.sorted().map {
+                ["HIDKeyboardModifierMappingSrc": hidKeyboardPage + $0,
                  "HIDKeyboardModifierMappingDst": hidKeyboardPage]
             }
             let payload = String(decoding: try JSONEncoder().encode(["UserKeyMapping": mappings]), as: UTF8.self)
-            _ = try hidutil(detected, ["--set", payload])
-            guard try deckOwnsMapping(currentMapping(detected)) else {
-                throw DeckError("macOS did not apply the keypad mapping.")
+            _ = try hidutil(desired.match, ["--set", payload])
+            guard try deckOwnsMapping(currentMapping(desired), keys: keys) else {
+                throw DeckError("macOS did not apply the keyboard mapping.")
             }
             status = "Deck active"
         } catch {
@@ -712,14 +849,14 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
         guard pages.contains(where: { $0.id == page }) else { return }
         returnFromTemporaryPage()
         activePageID = page
-        preferences.set(page.uuidString, forKey: "activeLayoutPage")
+        preferences.set(page.uuidString, forKey: preferenceKey("activeLayoutPage"))
     }
 
     private func persistPages() {
         do {
-            preferences.set(try JSONEncoder().encode(pages), forKey: "layoutPages")
-            if preferences.string(forKey: "activeLayoutPage") == nil {
-                preferences.set(activePageID.uuidString, forKey: "activeLayoutPage")
+            preferences.set(try JSONEncoder().encode(pages), forKey: preferenceKey("layoutPages"))
+            if preferences.string(forKey: preferenceKey("activeLayoutPage")) == nil {
+                preferences.set(activePageID.uuidString, forKey: preferenceKey("activeLayoutPage"))
             }
         } catch {
             feedback = "Could not save layout pages: \(error.localizedDescription)"
@@ -735,12 +872,23 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
             finishTemporaryVisitIfReady()
         }
         pages[index].assignments[key] = assignment.kind == .none ? nil : assignment
-        feedback = "Saved \(deckKeys.first { $0.id == key }?.label ?? "key")"
+        feedback = "Saved \(labelForUsage(key))"
         persistPages()
+        refreshDevice()
     }
 
-    private func receive(_ usage: Int, down: Bool, from sender: Int?) {
-        guard active, let location, sender == location else { return }
+    private func receive(_ usage: Int, down: Bool) {
+        if learning && down {
+            learning = false
+            if appliedMapping?.keys.contains(usage) == true { keyUp(usage) }
+            if !learnedUsages.contains(usage) {
+                learnedUsages.append(usage)
+                preferences.set(learnedUsages, forKey: preferenceKey("learnedKeys"))
+            }
+            learnedKey = usage
+            return
+        }
+        guard active, appliedMapping?.keys.contains(usage) == true else { return }
         if down { keyDown(usage) } else { keyUp(usage) }
     }
 
@@ -749,7 +897,7 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
         lastPressed = usage
 
         if let switcherKey {
-            if usage == 0x58 {
+            if usage == 0x58 || usage == 0x28 {
                 finishAppSwitcher(cancel: false)
             } else if usage == switcherKey {
                 if !sendSwitcherKey(48) { finishAppSwitcher(cancel: true) }
@@ -1222,6 +1370,7 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
 
 final class EditorState: ObservableObject {
     @Published var selected = 0x53
+    @Published var keyBank = 0
     @Published var draft = Assignment()
     @Published var recording = false
     @Published var showTiming = false
@@ -1240,7 +1389,13 @@ struct DeckView: View {
     @StateObject private var editorState = EditorState()
 
     private var editedPage: UUID { editorState.pageID ?? deck.activePageID }
-    private var selectedKey: DeckKey { deckKeys.first { $0.id == editorState.selected }! }
+    private var selectedKey: DeckKey? { deck.layoutKeys.first { $0.id == editorState.selected } }
+    private var bankCount: Int { max(1, (deck.layoutKeys.count + 19) / 20) }
+    private var visibleRows: [[DeckKey]] {
+        if deck.usesLogiLinkLayout { return logiLinkRows }
+        let keys = Array(deck.layoutKeys.dropFirst(editorState.keyBank * 20).prefix(20))
+        return stride(from: 0, to: keys.count, by: 4).map { Array(keys[$0..<min($0 + 4, keys.count)]) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1270,34 +1425,38 @@ struct DeckView: View {
             .padding(22)
             Divider()
             HStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        pageControls
-                        ForEach(Array(keyRows.enumerated()), id: \.offset) { _, row in
-                            HStack(spacing: 8) {
-                                ForEach(row) { key in tile(key) }
-                            }
-                        }
-                        if let id = deck.lastPressed, let key = deckKeys.first(where: { $0.id == id }) {
-                            Label("Last pressed: \(key.label)", systemImage: "waveform")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .padding(.top, 8)
-                                .accessibilityValue(String(deck.releaseCount))
+                VStack(alignment: .leading, spacing: 8) {
+                    deviceControls
+                    pageControls
+                    ForEach(Array(visibleRows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 8) {
+                            ForEach(row) { key in tile(key) }
                         }
                     }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let id = deck.lastPressed, let key = deck.layoutKeys.first(where: { $0.id == id }) {
+                        Label("Last pressed: \(key.label)", systemImage: "waveform")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityValue(String(deck.releaseCount))
+                    }
+                    Spacer(minLength: 0)
                 }
-                .frame(width: 380)
+                .padding(20)
+                .frame(width: 380, alignment: .leading)
                 .background(.quaternary.opacity(0.35))
                 Divider()
-                editor
+                if selectedKey != nil {
+                    editor
+                } else {
+                    ContentUnavailableView("No Key Selected", systemImage: "keyboard",
+                                           description: Text("Learn a key or select a tile to assign an action."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             .frame(maxHeight: .infinity)
             Divider()
             HStack {
                 Circle().fill(deck.connected ? .teal : .gray).frame(width: 7, height: 7)
-                Text(deck.connected ? "Receiver connected" : "Receiver disconnected")
+                Text(deck.connected ? "USB keyboard connected" : "USB keyboard disconnected")
                 Toggle("Launch at Login", isOn: Binding(
                     get: { deck.loginStatus == .enabled || deck.loginStatus == .requiresApproval },
                     set: { deck.setLaunchAtLogin($0) }
@@ -1314,7 +1473,16 @@ struct DeckView: View {
             .padding(.vertical, 11)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .onAppear { select(editorState.selected, page: editedPage) }
+        .onAppear { select(deck.layoutKeys.first?.id ?? 0, page: editedPage) }
+        .onChange(of: deck.profileID) {
+            editorState.keyBank = 0
+            select(deck.layoutKeys.first?.id ?? 0, page: deck.activePageID)
+        }
+        .onChange(of: deck.learnedKey) { _, usage in
+            guard let usage, let index = deck.layoutKeys.firstIndex(where: { $0.id == usage }) else { return }
+            editorState.keyBank = index / 20
+            requestSelection(usage)
+        }
         .onChange(of: deck.activePageID) { oldPage, newPage in
             if editorState.pageID == oldPage, !editorState.dirty, !editorState.recording {
                 select(editorState.selected, page: newPage)
@@ -1324,7 +1492,7 @@ struct DeckView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
             stopRecording()
         }
-        .confirmationDialog("Save changes to \(selectedKey.label)?", isPresented: Binding(
+        .confirmationDialog("Save changes to \(selectedKey?.label ?? "key")?", isPresented: Binding(
             get: { editorState.pendingKey != nil },
             set: { if !$0 { editorState.pendingKey = nil; editorState.pendingPage = nil } }
         ), titleVisibility: .visible) {
@@ -1355,6 +1523,47 @@ struct DeckView: View {
                     deck.renamePage(editedPage, to: name)
                 } else {
                     requestSelection(editorState.selected, page: deck.addPage(named: name))
+                }
+            }
+        }
+    }
+
+    private var deviceControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Menu {
+                if deck.keyboards.isEmpty { Text("No external USB keyboards found") }
+                ForEach(deck.keyboards) { keyboard in
+                    if keyboard.isLogiLink {
+                        Button("LogiLink ID0120 Layout") { deck.chooseKeyboard(keyboard, useLogiLinkLayout: true) }
+                    }
+                    Button("\(keyboard.name) · USB \(String(keyboard.port, radix: 16))") {
+                        deck.chooseKeyboard(keyboard)
+                    }
+                }
+            } label: {
+                Label(deck.usesLogiLinkLayout ? "LogiLink ID0120" :
+                      (deck.keyboards.first { $0.id == deck.selectedKeyboardID }?.name ?? "Choose USB Keyboard"),
+                      systemImage: "keyboard")
+                    .lineLimit(1)
+            }
+            .disabled(editorState.dirty || editorState.recording)
+            .help("Save or revert your edits before changing keyboards.")
+
+            if !deck.usesLogiLinkLayout {
+                HStack {
+                    Button(deck.learning ? "Cancel Learning" : "Learn Key") { deck.toggleLearning() }
+                        .disabled(!deck.connected || !deck.hasInputMonitoring || editorState.recording)
+                    if deck.learning { Text("Press a key on the selected USB keyboard").font(.caption) }
+                    Spacer(minLength: 0)
+                    if bankCount > 1 {
+                        Button { editorState.keyBank -= 1 } label: { Image(systemName: "chevron.left") }
+                            .accessibilityLabel("Previous Key Set")
+                            .disabled(editorState.keyBank == 0)
+                        Text("\(editorState.keyBank + 1)/\(bankCount)").font(.caption.monospacedDigit())
+                        Button { editorState.keyBank += 1 } label: { Image(systemName: "chevron.right") }
+                            .accessibilityLabel("Next Key Set")
+                            .disabled(editorState.keyBank == bankCount - 1)
+                    }
                 }
             }
         }
@@ -1439,7 +1648,7 @@ struct DeckView: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Configure \(selectedKey.label)").font(.title2.bold())
+            Text("Configure \(selectedKey?.label ?? "key")").font(.title2.bold())
             Picker("Action", selection: $editorState.draft.kind) {
                 ForEach(ActionKind.allCases.filter {
                     $0 != .spaceSnap || deck.spaceSnapURL != nil || editorState.draft.kind == .spaceSnap
@@ -1635,7 +1844,7 @@ struct DeckView: View {
                     HStack {
                         Picker("When I press", selection: binding(for: rule, \.trigger)) {
                             Text("Choose a key").tag(nil as Int?)
-                            ForEach(deckKeys.filter { $0.id != editorState.selected }) { key in
+                            ForEach(deck.layoutKeys.filter { $0.id != editorState.selected }) { key in
                                 Text(key.label).tag(Optional(key.id))
                             }
                         }
@@ -1669,7 +1878,7 @@ struct DeckView: View {
                     if rule.result == .runAnother {
                         Picker("Action from", selection: binding(for: rule, \.replacement)) {
                             Text("Choose a key").tag(nil as Int?)
-                            ForEach(deckKeys) { key in
+                            ForEach(deck.layoutKeys) { key in
                                 Text(key.label).tag(Optional(key.id))
                             }
                         }
@@ -1815,9 +2024,10 @@ extension Stroke: Equatable {}
 
 if CommandLine.arguments.count == 3,
    CommandLine.arguments[1] == "--restore-on-exit",
-   let location = Int(CommandLine.arguments[2]) {
+   let data = Data(base64Encoded: CommandLine.arguments[2]),
+   let mapping = try? JSONDecoder().decode(DeviceMapping.self, from: data) {
     _ = FileHandle.standardInput.readDataToEndOfFile()
-    try? restoreMapping(location)
+    try? restoreMapping(mapping)
 } else {
     MainActor.assumeIsolated {
         let application = NSApplication.shared
