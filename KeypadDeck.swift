@@ -546,10 +546,13 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
                 backing: .buffered, defer: false
             )
             window.title = "Keypad Deck"
-            window.contentMinSize = NSSize(width: 840, height: 635)
             window.isRestorable = false
             window.isReleasedWhenClosed = false
-            window.contentViewController = NSHostingController(rootView: DeckView(deck: self))
+            let hosting = NSHostingController(rootView: DeckView(deck: self))
+            hosting.sizingOptions = []
+            window.contentViewController = hosting
+            window.contentMinSize = NSSize(width: 840, height: 520)
+            window.setContentSize(NSSize(width: 880, height: 560))
             window.delegate = self
             window.center()
             editorWindow = window
@@ -1422,7 +1425,8 @@ struct DeckView: View {
                 .tint(deck.active ? .gray : .teal)
                 .disabled(!deck.hasInputMonitoring)
             }
-            .padding(22)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
             Divider()
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1440,7 +1444,8 @@ struct DeckView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(20)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
                 .frame(width: 380, alignment: .leading)
                 .background(.quaternary.opacity(0.35))
                 Divider()
@@ -1470,7 +1475,7 @@ struct DeckView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 20)
-            .padding(.vertical, 11)
+            .padding(.vertical, 8)
             .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { select(deck.layoutKeys.first?.id ?? 0, page: editedPage) }
@@ -1634,7 +1639,7 @@ struct DeckView: View {
                 Text(held ? "Holding" : (pageName ?? assignment?.subtitle ?? "—"))
                     .font(.caption2).foregroundStyle(held ? Color.teal : Color.secondary).lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
             .padding(.horizontal, 8)
             .background(editorState.selected == key.id ? Color.teal.opacity(0.19) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay {
