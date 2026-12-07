@@ -25,6 +25,18 @@ if [[ -n "$signing_dir" ]]; then
     sign_args=(--force --keychain "$keychain" --sign "$fingerprint")
 fi
 
+compile() {
+    local source=$1 output=$2
+    if [[ "${KEYPAD_DECK_UNIVERSAL:-0}" == 1 ]]; then
+        local arm="$build_dir/${output:t}.arm64" intel="$build_dir/${output:t}.x86_64"
+        swiftc -O -target arm64-apple-macos15.0 "$source" -o "$arm"
+        swiftc -O -target x86_64-apple-macos15.0 "$source" -o "$intel"
+        xcrun lipo -create "$arm" "$intel" -output "$output"
+    else
+        MACOSX_DEPLOYMENT_TARGET=15.0 swiftc -O "$source" -o "$output"
+    fi
+}
+
 sign_bundle() {
     local bundle=$1 identifier=$2
     local -a requirement_args=()
@@ -38,11 +50,11 @@ staged="$build_dir/Keypad Deck.app"
 mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
 cp "$source_dir/KeypadDeck.icns" "$staged/Contents/Resources/KeypadDeck.icns"
 cp "$source_dir/Info.plist" "$staged/Contents/Info.plist"
-MACOSX_DEPLOYMENT_TARGET=15.0 swiftc -O "$source_dir/KeypadDeck.swift" -o "$staged/Contents/MacOS/Keypad Deck"
+compile "$source_dir/KeypadDeck.swift" "$staged/Contents/MacOS/Keypad Deck"
 launcher="$staged/Contents/Library/LoginItems/Keypad Deck Login Launcher.app"
 mkdir -p "$launcher/Contents/MacOS"
 cp "$source_dir/LoginLauncher-Info.plist" "$launcher/Contents/Info.plist"
-MACOSX_DEPLOYMENT_TARGET=15.0 swiftc -O "$source_dir/LoginLauncher.swift" -o "$launcher/Contents/MacOS/Keypad Deck Login Launcher"
+compile "$source_dir/LoginLauncher.swift" "$launcher/Contents/MacOS/Keypad Deck Login Launcher"
 sign_bundle "$launcher" local.mertyildiz.keypad-deck.login
 sign_bundle "$staged" local.mertyildiz.keypad-deck
 codesign --verify --deep --strict "$staged"

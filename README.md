@@ -1,13 +1,20 @@
 # Keypad Deck
 
-Turn a USB numeric keypad into a macro pad for macOS. I use mine to run
-shortcuts, switch apps, and jump straight to the desktop I want.
+Turn a USB numpad into a macro pad for macOS. Remap an external keypad
+to keyboard shortcuts, macros, and scripts while your main keyboard
+works as usual.
+
+**[Download Keypad Deck for macOS](https://github.com/mert574/keypad-deck/releases/latest)**
 
 ![Keypad Deck with a Copy and Paste sequence and shortcuts for apps, scripts, and desktops](docs/screenshots/macros.png)
 
 ## Build and install
 
-You’ll need macOS 15 or later and the Xcode Command Line Tools.
+Drag **Keypad Deck.app** from the disk image into Applications. The download
+supports Apple silicon and Intel Macs running macOS 15 or later. This build
+is ad hoc signed, so macOS may ask you to [approve it on first launch](https://support.apple.com/en-us/102445).
+
+To build from source, install the Xcode Command Line Tools and run:
 
 ```sh
 ./build.sh "/Applications/Keypad Deck.app"
