@@ -467,7 +467,7 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
                 backing: .buffered, defer: false
             )
             window.title = "Keypad Deck"
-            window.minSize = NSSize(width: 840, height: 525)
+            window.contentMinSize = NSSize(width: 840, height: 525)
             window.isRestorable = false
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: DeckView(deck: self))
@@ -1270,27 +1270,30 @@ struct DeckView: View {
             .padding(22)
             Divider()
             HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    pageControls
-                    ForEach(Array(keyRows.enumerated()), id: \.offset) { _, row in
-                        HStack(spacing: 8) {
-                            ForEach(row) { key in tile(key) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        pageControls
+                        ForEach(Array(keyRows.enumerated()), id: \.offset) { _, row in
+                            HStack(spacing: 8) {
+                                ForEach(row) { key in tile(key) }
+                            }
+                        }
+                        if let id = deck.lastPressed, let key = deckKeys.first(where: { $0.id == id }) {
+                            Label("Last pressed: \(key.label)", systemImage: "waveform")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .padding(.top, 8)
+                                .accessibilityValue(String(deck.releaseCount))
                         }
                     }
-                    if let id = deck.lastPressed, let key = deckKeys.first(where: { $0.id == id }) {
-                        Label("Last pressed: \(key.label)", systemImage: "waveform")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .padding(.top, 8)
-                            .accessibilityValue(String(deck.releaseCount))
-                    }
-                    Spacer(minLength: 0)
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(20)
                 .frame(width: 380)
                 .background(.quaternary.opacity(0.35))
                 Divider()
                 editor
             }
+            .frame(maxHeight: .infinity)
             Divider()
             HStack {
                 Circle().fill(deck.connected ? .teal : .gray).frame(width: 7, height: 7)
@@ -1309,8 +1312,8 @@ struct DeckView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 20)
             .padding(.vertical, 11)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(minWidth: 840, minHeight: 525)
         .onAppear { select(editorState.selected, page: editedPage) }
         .onChange(of: deck.activePageID) { oldPage, newPage in
             if editorState.pageID == oldPage, !editorState.dirty, !editorState.recording {
