@@ -763,9 +763,8 @@ final class Deck: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDel
         if keyboards != available { keyboards = available }
         let matching = available.filter { usesLogiLinkLayout ? $0.isLogiLink : $0.profileID == profileID }
         let exact = matching.first { $0.id == selectedKeyboardID }
-        let canFollowDevice = !usesLogiLinkLayout || selectedKeyboardID == nil
-        let resolved = exact ?? (canFollowDevice && matching.count == 1 ? matching.first : nil)
-        if usesLogiLinkLayout, selectedKeyboardID == nil, let resolved {
+        let resolved = exact ?? (matching.count == 1 ? matching.first : nil)
+        if let resolved, selectedKeyboardID != resolved.id {
             selectedKeyboardID = resolved.id
             preferences.set(resolved.id, forKey: "selectedUSBKeyboard")
         }
@@ -1539,9 +1538,10 @@ struct DeckView: View {
                 if deck.keyboards.isEmpty { Text("No external USB keyboards found") }
                 ForEach(deck.keyboards) { keyboard in
                     if keyboard.isLogiLink {
-                        Button("LogiLink ID0120 Layout") { deck.chooseKeyboard(keyboard, useLogiLinkLayout: true) }
+                        Button("LogiLink ID0120 · USB \(String(keyboard.port, radix: 16))") { deck.chooseKeyboard(keyboard, useLogiLinkLayout: true) }
                     }
-                    Button("\(keyboard.name) · USB \(String(keyboard.port, radix: 16))") {
+                    let name = keyboard.isLogiLink ? "\(keyboard.name) (Learn Keys)" : keyboard.name
+                    Button("\(name) · USB \(String(keyboard.port, radix: 16))") {
                         deck.chooseKeyboard(keyboard)
                     }
                 }
